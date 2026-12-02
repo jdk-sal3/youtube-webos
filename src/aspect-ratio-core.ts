@@ -3,43 +3,43 @@
  *
  * Modes
  * -----
- * Original  Default. Leave the player untouched (YouTube's own layout).
- * Fit       Show the entire frame (object-fit: contain in a full-screen box).
- * Stretch   Fill the whole screen (width AND height), distorting the
- *           picture as needed so that no black bars remain.
- * Zoom      Fill the whole screen keeping the picture's aspect ratio and
- *           cropping whatever overflows.
+ * Original      Default. Leave the player untouched (YouTube's own layout).
+ * Fit           Whole frame visible, aspect kept (contain on the screen).
+ * Stretch       Fill the whole screen (width AND height), distorting the
+ *               picture as needed so that no black bars remain.
+ * Zoom          Fill the whole screen keeping the aspect ratio, cropping
+ *               what overflows.
+ * Stretch (alt) Same picture as Stretch but produced by resizing the video's
+ *               layout box instead of a CSS transform. Kept as a fallback
+ *               while it is unclear which one the TV's video plane honours.
  *
- * Why layout instead of CSS transforms
- * ------------------------------------
- * On webOS the <video> is rendered on a hardware plane. The plane follows
- * the element's *layout box* (width / height / left / top, as YouTube itself
- * drives them) but ignores CSS `transform`. So every mode is expressed as a
- * box centred on the screen, sized as a multiple of the screen
- * (`widthScale` x `heightScale`), plus an `object-fit` value.
+ * webOS draws <video> on a hardware plane. Known on LG 43NANO80ASA / webOS 10:
+ * a UNIFORM CSS transform scale is honoured (Zoom worked), `object-fit` is
+ * not, and by default the plane keeps the source's aspect ratio inside the
+ * window it is given, so a non-uniform scale / box has no visible effect.
+ * The runtime therefore also asks the TV for "full" aspect handling
+ * (NetCastSetDefaultAspectRatio('full') = fill the window, distort) once per
+ * app run.
  *
- * Two kinds of source have to be handled:
- *
- * 1. Native non-16:9 stream (videoWidth/videoHeight e.g. 4:3 or 21:9).
- *    Stretch = the screen-sized box with object-fit: fill.
- *    Zoom    = a box with the stream's aspect ratio that covers the screen.
- *
- * 2. A picture burned into a 16:9 frame with baked-in pillarbox bars (the
- *    common "old movie uploaded as 16:9" case). videoWidth/videoHeight are
- *    ~16:9, so only the visible picture can be enlarged, which needs the
- *    picture's own aspect (`contentAspect`). The runtime measures it from
- *    the video's thumbnail frames; it defaults to 4:3 when unknown.
- *    Stretch = box (screen / content) wide, one screen high, object-fit: fill.
- *    Zoom    = uniformly (screen / content) larger box.
- *    If the measured picture already fills the frame (no bars) nothing is
- *    enlarged.
+ * Geometry
+ * --------
+ * Everything is computed from the element's untransformed layout box
+ * (`element*`, the box YouTube sized for the stream) and the screen box:
+ *   - The visible picture is that box, except for a 16:9 frame with baked-in
+ *     pillarbox bars: there the picture is `contentAspect / frameAspect` of
+ *     the box width (measured from thumbnails, 4:3 when unknown).
+ *   - Stretch = scale each axis so the picture is exactly screen sized.
+ *   - Zoom    = uniform scale so the picture covers the screen.
+ *   - Fit     = uniform scale so the whole box fits the screen.
+ *   Then translate so the picture centre is the screen centre.
  */
 
 export const ASPECT_RATIO_MODES = [
   'original',
   'fit',
   'stretch',
-  'zoom'
+  'zoom',
+  'stretch-alt'
 ] as const;
 
 export type AspectRatioMode = (typeof ASPECT_RATIO_MODES)[number];
@@ -48,7 +48,8 @@ export const ASPECT_RATIO_MODE_LABELS: Record<AspectRatioMode, string> = {
   original: 'Original',
   fit: 'Fit',
   stretch: 'Stretch',
-  zoom: 'Zoom'
+  zoom: 'Zoom',
+  'stretch-alt': 'Stretch (alt)'
 };
 
 export const DEFAULT_ASPECT_RATIO_MODE: AspectRatioMode = 'original';
@@ -69,9 +70,16 @@ export type VideoLayoutKind =
 
 export interface AspectAdjustInput {
   mode: AspectRatioMode;
+  /** Decoded frame size. */
   videoWidth: number;
   videoHeight: number;
-  screenAspect?: number;
+  /** The element's untransformed layout box, relative to the screen box. */
+  elementWidth: number;
+  elementHeight: number;
+  elementCenterX: number;
+  elementCenterY: number;
+  screenWidth: number;
+  screenHeight: number;
   /**
    * Aspect of the visible picture inside a ~16:9 frame (e.g. 4/3 when the
    * frame has baked pillarbox bars). Defaults to 4/3 when omitted.
@@ -82,23 +90,17 @@ export interface AspectAdjustInput {
 export interface AspectAdjustStyle {
   /** False when the player must be left untouched. */
   active: boolean;
-  /** CSS object-fit for the <video>. */
-  objectFit: 'contain' | 'fill' | 'cover';
-  /** Box width as a multiple of the screen width (centred). */
-  widthScale: number;
-  /** Box height as a multiple of the screen height (centred). */
-  heightScale: number;
-  /** The box overflows the screen, so ancestors should clip. */
-  clipOverflow: boolean;
+  /** How the result is applied. */
+  method: 'transform' | 'layout';
+  /** Scale factors about the element centre (transform method). */
+  scaleX: number;
+  scaleY: number;
+  /** Pixels to move the element centre onto the screen centre. */
+  translateX: number;
+  translateY: number;
+  /** Box to lay the element out with (layout method), screen relative. */
+  box: { width: number; height: number; left: number; top: number };
 }
-
-const UNCHANGED: AspectAdjustStyle = {
-  active: false,
-  objectFit: 'contain',
-  widthScale: 1,
-  heightScale: 1,
-  clipOverflow: false
-};
 
 export function isAspectRatioMode(value: unknown): value is AspectRatioMode {
   return (
@@ -133,65 +135,104 @@ export function formatCssNumber(value: number): string {
   return String(Math.round(value * 1e6) / 1e6);
 }
 
-function boxed(
-  objectFit: AspectAdjustStyle['objectFit'],
-  widthScale: number,
-  heightScale: number
-): AspectAdjustStyle {
+/** CSS transform for a computed style (transform method). */
+export function toCssTransform(style: AspectAdjustStyle): string {
+  return (
+    `translate(${formatCssNumber(style.translateX)}px, ` +
+    `${formatCssNumber(style.translateY)}px) ` +
+    `scale(${formatCssNumber(style.scaleX)}, ${formatCssNumber(style.scaleY)})`
+  );
+}
+
+function inactive(): AspectAdjustStyle {
   return {
-    active: true,
-    objectFit,
-    widthScale,
-    heightScale,
-    clipOverflow: widthScale > 1 + 1e-6 || heightScale > 1 + 1e-6
+    active: false,
+    method: 'transform',
+    scaleX: 1,
+    scaleY: 1,
+    translateX: 0,
+    translateY: 0,
+    box: { width: 0, height: 0, left: 0, top: 0 }
   };
+}
+
+/** Fraction of the element box width the visible picture occupies. */
+export function pictureWidthFraction(
+  videoWidth: number,
+  videoHeight: number,
+  contentAspect: number | undefined
+): number {
+  if (!(videoWidth > 0 && videoHeight > 0)) return 1;
+  if (classifyVideoLayout(videoWidth, videoHeight) !== 'matches-screen') {
+    return 1;
+  }
+  const content = contentAspect ?? BAKED_PILLARBOX_ASPECT;
+  const frame = videoWidth / videoHeight;
+  if (!(content > 0) || content >= frame - ASPECT_EPSILON) return 1;
+  return content / frame;
 }
 
 export function computeAspectAdjustStyle(
   input: AspectAdjustInput
 ): AspectAdjustStyle {
-  const { mode } = input;
-  if (mode === 'original') return { ...UNCHANGED };
+  const { mode, elementWidth, elementHeight, screenWidth, screenHeight } =
+    input;
+  if (mode === 'original') return inactive();
+  if (!(elementWidth > 0 && elementHeight > 0)) return inactive();
+  if (!(screenWidth > 0 && screenHeight > 0)) return inactive();
 
-  const screen = input.screenAspect ?? SCREEN_ASPECT;
-  if (mode === 'fit') return boxed('contain', 1, 1);
+  const fraction =
+    mode === 'fit'
+      ? 1
+      : pictureWidthFraction(
+          input.videoWidth,
+          input.videoHeight,
+          input.contentAspect
+        );
+  const pictureWidth = elementWidth * fraction;
 
-  const kind = classifyVideoLayout(input.videoWidth, input.videoHeight, screen);
-
-  if (kind === 'matches-screen') {
-    const content = input.contentAspect ?? BAKED_PILLARBOX_ASPECT;
-    // No usable bars (picture already fills the frame / bad measurement).
-    if (!(content > 0) || content >= screen - ASPECT_EPSILON) {
-      return boxed('contain', 1, 1);
-    }
-    const scale = screen / content;
-    return mode === 'stretch'
-      ? boxed('fill', scale, 1)
-      : boxed('fill', scale, scale);
+  let scaleX: number;
+  let scaleY: number;
+  if (mode === 'fit') {
+    scaleX = scaleY = Math.min(
+      screenWidth / elementWidth,
+      screenHeight / elementHeight
+    );
+  } else if (mode === 'zoom') {
+    scaleX = scaleY = Math.max(
+      screenWidth / pictureWidth,
+      screenHeight / elementHeight
+    );
+  } else {
+    scaleX = screenWidth / pictureWidth;
+    scaleY = screenHeight / elementHeight;
   }
 
-  if (mode === 'stretch') return boxed('fill', 1, 1);
+  const translateX = screenWidth / 2 - input.elementCenterX;
+  const translateY = screenHeight / 2 - input.elementCenterY;
 
-  // Zoom a native stream: cover the screen with the stream's own aspect.
-  const aspect = input.videoWidth / input.videoHeight;
-  return kind === 'native-narrow'
-    ? boxed('cover', 1, screen / aspect)
-    : boxed('cover', aspect / screen, 1);
-}
+  const width = Math.round(elementWidth * scaleX);
+  const height = Math.round(elementHeight * scaleY);
+  const identity =
+    Math.abs(scaleX - 1) < 1e-4 &&
+    Math.abs(scaleY - 1) < 1e-4 &&
+    Math.abs(translateX) < 0.5 &&
+    Math.abs(translateY) < 0.5;
+  if (identity) return inactive();
 
-/** Pixel box (relative to a screen of the given size) for a style. */
-export function computeBoxPixels(
-  style: AspectAdjustStyle,
-  screenWidth: number,
-  screenHeight: number
-): { width: number; height: number; left: number; top: number } {
-  const width = Math.round(screenWidth * style.widthScale);
-  const height = Math.round(screenHeight * style.heightScale);
   return {
-    width,
-    height,
-    left: Math.round((screenWidth - width) / 2),
-    top: Math.round((screenHeight - height) / 2)
+    active: true,
+    method: mode === 'stretch-alt' ? 'layout' : 'transform',
+    scaleX,
+    scaleY,
+    translateX,
+    translateY,
+    box: {
+      width,
+      height,
+      left: Math.round((screenWidth - width) / 2),
+      top: Math.round((screenHeight - height) / 2)
+    }
   };
 }
 

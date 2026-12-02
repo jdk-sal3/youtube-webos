@@ -1,25 +1,28 @@
 /*
  * Picture-size adjustments for the main watch-page <video> only.
  *
- * The box is driven through layout (width/height/left/top), not transform:
- * on webOS the video is drawn on a hardware plane that follows the layout
- * box and ignores CSS transforms. !important beats the inline sizes YouTube
- * keeps writing to the element.
+ * Transform method (Stretch, Zoom, Fit): the TV's video plane follows the
+ * element's transform; a uniform scale is known to work.
+ * Layout method (Stretch (alt)): resize the element box itself.
+ * !important beats the inline sizes YouTube keeps writing to the element.
  */
-video.ytaf-aspect-adjust {
+video.ytaf-aspect-transform {
+  transform: var(--ytaf-aspect-transform, none) !important;
+  transform-origin: 50% 50% !important;
+}
+
+video.ytaf-aspect-layout {
   position: absolute !important;
   width: var(--ytaf-aspect-width) !important;
   height: var(--ytaf-aspect-height) !important;
   left: var(--ytaf-aspect-left) !important;
   top: var(--ytaf-aspect-top) !important;
-  object-fit: var(--ytaf-aspect-object-fit, contain) !important;
-  object-position: center center !important;
   transform: none !important;
   max-width: none !important;
   max-height: none !important;
 }
 
-/* Clip the overflowing (Stretch/Zoom) box to the screen-sized player. */
+/* Clip the overflowing picture to the screen-sized player. */
 .ytaf-aspect-clip {
   overflow: hidden !important;
 }

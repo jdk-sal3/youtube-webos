@@ -204,7 +204,7 @@ function createOptionsPanel() {
   const elmAspectHint = document.createElement('small');
   elmAspectHint.className = 'ytaf-ui-sponsor';
   elmAspectHint.textContent =
-    'Press [YELLOW] while watching to cycle picture size (Original, Fit, Stretch, Zoom)';
+    'Press [YELLOW] while watching to cycle picture size (Original, Fit, Stretch, Zoom, Stretch (alt))';
   elmContainer.appendChild(elmAspectHint);
 
   const version = document.createElement('div');
