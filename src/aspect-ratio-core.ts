@@ -1,55 +1,33 @@
 /**
- * Pure picture-size / aspect-ratio helpers for the YouTube TV player.
+ * Pure picture-size helpers for the YouTube TV player.
  *
  * Modes
  * -----
- * Original      Default. Leave the player untouched (YouTube's own layout).
- * Fit           Whole frame visible, aspect kept (contain on the screen).
- * Stretch       Fill the whole screen (width AND height), distorting the
- *               picture as needed so that no black bars remain.
- * Zoom          Fill the whole screen keeping the aspect ratio, cropping
- *               what overflows.
- * Stretch (alt) Same picture as Stretch but produced by resizing the video's
- *               layout box instead of a CSS transform. Kept as a fallback
- *               while it is unclear which one the TV's video plane honours.
+ * Original  Default. Leave the player untouched (YouTube's own layout).
+ * Zoom      Fill the screen with a uniform CSS transform scale, cropping
+ *           whatever overflows. This is the only adjustment the webOS
+ *           hardware video plane has been seen to honour (LG 43NANO80ASA /
+ *           webOS 10): non-uniform scaleX and layout-box resizing had no
+ *           visible effect.
  *
- * webOS draws <video> on a hardware plane. Known on LG 43NANO80ASA / webOS 10:
- * a UNIFORM CSS transform scale is honoured (Zoom worked), `object-fit` is
- * not, and by default the plane keeps the source's aspect ratio inside the
- * window it is given, so a non-uniform scale / box has no visible effect.
- * The runtime therefore also asks the TV for "full" aspect handling
- * (NetCastSetDefaultAspectRatio('full') = fill the window, distort) once per
- * app run.
+ * Geometry is computed from the element's untransformed layout box and the
+ * screen box. For a 16:9 frame with baked-in pillarbox bars the visible
+ * picture is `contentAspect / frameAspect` of the box width (measured from
+ * thumbnails, 4:3 when unknown). Zoom is a uniform scale so that picture
+ * covers the screen, then a translation so its centre stays on the screen
+ * centre.
  *
- * Geometry
- * --------
- * Everything is computed from the element's untransformed layout box
- * (`element*`, the box YouTube sized for the stream) and the screen box:
- *   - The visible picture is that box, except for a 16:9 frame with baked-in
- *     pillarbox bars: there the picture is `contentAspect / frameAspect` of
- *     the box width (measured from thumbnails, 4:3 when unknown).
- *   - Stretch = scale each axis so the picture is exactly screen sized.
- *   - Zoom    = uniform scale so the picture covers the screen.
- *   - Fit     = uniform scale so the whole box fits the screen.
- *   Then translate so the picture centre is the screen centre.
+ * Saved values from earlier builds (`fit`, `stretch`, `stretch-alt`) are
+ * treated as Original.
  */
 
-export const ASPECT_RATIO_MODES = [
-  'original',
-  'fit',
-  'stretch',
-  'zoom',
-  'stretch-alt'
-] as const;
+export const ASPECT_RATIO_MODES = ['original', 'zoom'] as const;
 
 export type AspectRatioMode = (typeof ASPECT_RATIO_MODES)[number];
 
 export const ASPECT_RATIO_MODE_LABELS: Record<AspectRatioMode, string> = {
   original: 'Original',
-  fit: 'Fit',
-  stretch: 'Stretch',
-  zoom: 'Zoom',
-  'stretch-alt': 'Stretch (alt)'
+  zoom: 'Zoom'
 };
 
 export const DEFAULT_ASPECT_RATIO_MODE: AspectRatioMode = 'original';
@@ -90,16 +68,11 @@ export interface AspectAdjustInput {
 export interface AspectAdjustStyle {
   /** False when the player must be left untouched. */
   active: boolean;
-  /** How the result is applied. */
-  method: 'transform' | 'layout';
-  /** Scale factors about the element centre (transform method). */
-  scaleX: number;
-  scaleY: number;
+  /** Uniform scale about the element centre. */
+  scale: number;
   /** Pixels to move the element centre onto the screen centre. */
   translateX: number;
   translateY: number;
-  /** Box to lay the element out with (layout method), screen relative. */
-  box: { width: number; height: number; left: number; top: number };
 }
 
 export function isAspectRatioMode(value: unknown): value is AspectRatioMode {
@@ -109,10 +82,16 @@ export function isAspectRatioMode(value: unknown): value is AspectRatioMode {
   );
 }
 
+/**
+ * Map a stored value onto a current mode. Earlier builds could persist
+ * `fit`, `stretch` or `stretch-alt`; those become Original.
+ */
+export function normalizeAspectRatioMode(value: unknown): AspectRatioMode {
+  return value === 'zoom' ? 'zoom' : DEFAULT_ASPECT_RATIO_MODE;
+}
+
 export function cycleAspectRatioMode(current: unknown): AspectRatioMode {
-  const index = ASPECT_RATIO_MODES.indexOf(current as AspectRatioMode);
-  const nextIndex = index === -1 ? 0 : (index + 1) % ASPECT_RATIO_MODES.length;
-  return ASPECT_RATIO_MODES[nextIndex] ?? DEFAULT_ASPECT_RATIO_MODE;
+  return normalizeAspectRatioMode(current) === 'zoom' ? 'original' : 'zoom';
 }
 
 export function classifyVideoLayout(
@@ -135,25 +114,20 @@ export function formatCssNumber(value: number): string {
   return String(Math.round(value * 1e6) / 1e6);
 }
 
-/** CSS transform for a computed style (transform method). */
+/** CSS transform for a computed Zoom style (uniform scale, proven on webOS). */
 export function toCssTransform(style: AspectAdjustStyle): string {
+  const scale = `scale(${formatCssNumber(style.scale)})`;
+  if (Math.abs(style.translateX) < 0.5 && Math.abs(style.translateY) < 0.5) {
+    return scale;
+  }
   return (
     `translate(${formatCssNumber(style.translateX)}px, ` +
-    `${formatCssNumber(style.translateY)}px) ` +
-    `scale(${formatCssNumber(style.scaleX)}, ${formatCssNumber(style.scaleY)})`
+    `${formatCssNumber(style.translateY)}px) ${scale}`
   );
 }
 
 function inactive(): AspectAdjustStyle {
-  return {
-    active: false,
-    method: 'transform',
-    scaleX: 1,
-    scaleY: 1,
-    translateX: 0,
-    translateY: 0,
-    box: { width: 0, height: 0, left: 0, top: 0 }
-  };
+  return { active: false, scale: 1, translateX: 0, translateY: 0 };
 }
 
 /** Fraction of the element box width the visible picture occupies. */
@@ -175,65 +149,34 @@ export function pictureWidthFraction(
 export function computeAspectAdjustStyle(
   input: AspectAdjustInput
 ): AspectAdjustStyle {
-  const { mode, elementWidth, elementHeight, screenWidth, screenHeight } =
-    input;
-  if (mode === 'original') return inactive();
+  if (input.mode !== 'zoom') return inactive();
+
+  const { elementWidth, elementHeight, screenWidth, screenHeight } = input;
   if (!(elementWidth > 0 && elementHeight > 0)) return inactive();
   if (!(screenWidth > 0 && screenHeight > 0)) return inactive();
 
-  const fraction =
-    mode === 'fit'
-      ? 1
-      : pictureWidthFraction(
-          input.videoWidth,
-          input.videoHeight,
-          input.contentAspect
-        );
+  const fraction = pictureWidthFraction(
+    input.videoWidth,
+    input.videoHeight,
+    input.contentAspect
+  );
   const pictureWidth = elementWidth * fraction;
-
-  let scaleX: number;
-  let scaleY: number;
-  if (mode === 'fit') {
-    scaleX = scaleY = Math.min(
-      screenWidth / elementWidth,
-      screenHeight / elementHeight
-    );
-  } else if (mode === 'zoom') {
-    scaleX = scaleY = Math.max(
-      screenWidth / pictureWidth,
-      screenHeight / elementHeight
-    );
-  } else {
-    scaleX = screenWidth / pictureWidth;
-    scaleY = screenHeight / elementHeight;
-  }
-
+  const scale = Math.max(
+    screenWidth / pictureWidth,
+    screenHeight / elementHeight
+  );
   const translateX = screenWidth / 2 - input.elementCenterX;
   const translateY = screenHeight / 2 - input.elementCenterY;
 
-  const width = Math.round(elementWidth * scaleX);
-  const height = Math.round(elementHeight * scaleY);
-  const identity =
-    Math.abs(scaleX - 1) < 1e-4 &&
-    Math.abs(scaleY - 1) < 1e-4 &&
+  if (
+    Math.abs(scale - 1) < 1e-4 &&
     Math.abs(translateX) < 0.5 &&
-    Math.abs(translateY) < 0.5;
-  if (identity) return inactive();
+    Math.abs(translateY) < 0.5
+  ) {
+    return inactive();
+  }
 
-  return {
-    active: true,
-    method: mode === 'stretch-alt' ? 'layout' : 'transform',
-    scaleX,
-    scaleY,
-    translateX,
-    translateY,
-    box: {
-      width,
-      height,
-      left: Math.round((screenWidth - width) / 2),
-      top: Math.round((screenHeight - height) / 2)
-    }
-  };
+  return { active: true, scale, translateX, translateY };
 }
 
 /**

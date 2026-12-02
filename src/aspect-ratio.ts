@@ -1,9 +1,10 @@
-import { configAddChangeListener, configRead } from './config.js';
+import { configAddChangeListener, configRead, configWrite } from './config.js';
 import {
   BAKED_PILLARBOX_ASPECT,
   computeAspectAdjustStyle,
   classifyVideoLayout,
   isAspectRatioMode,
+  normalizeAspectRatioMode,
   toCssTransform,
   measureContentAspect,
   DEFAULT_ASPECT_RATIO_MODE,
@@ -16,7 +17,6 @@ import './aspect-ratio.css';
 
 const VIDEO_CLASS = 'ytaf-aspect-adjust';
 const TRANSFORM_CLASS = 'ytaf-aspect-transform';
-const LAYOUT_CLASS = 'ytaf-aspect-layout';
 const CLIP_CLASS = 'ytaf-aspect-clip';
 const WATCH_SELECTOR = 'ytlr-watch-default, ytlr-watch';
 const PREVIEW_ANCESTOR_SELECTOR = [
@@ -37,8 +37,14 @@ const contentAspectCache = new Map<string, number | null>();
 const contentAspectPending = new Set<string>();
 
 export function getAspectRatioMode(): AspectRatioMode {
+  return normalizeAspectRatioMode(configRead('aspectRatioMode'));
+}
+
+/** Rewrite persisted values from earlier builds to a current mode. */
+function migrateSavedAspectRatioMode() {
   const value = configRead('aspectRatioMode');
-  return isAspectRatioMode(value) ? value : DEFAULT_ASPECT_RATIO_MODE;
+  if (isAspectRatioMode(value)) return;
+  configWrite('aspectRatioMode', DEFAULT_ASPECT_RATIO_MODE);
 }
 
 function getYTPlayer(video: HTMLVideoElement): YTPlayer | null {
@@ -89,15 +95,9 @@ function getScreenSize(video?: HTMLVideoElement) {
 }
 
 function clearVideoStyle(video: HTMLVideoElement) {
-  video.classList.remove(VIDEO_CLASS, TRANSFORM_CLASS, LAYOUT_CLASS);
-  for (const name of ['transform', 'width', 'height', 'left', 'top']) {
-    video.style.removeProperty('--ytaf-aspect-' + name);
-  }
+  video.classList.remove(VIDEO_CLASS, TRANSFORM_CLASS);
+  video.style.removeProperty('--ytaf-aspect-transform');
   getScreenBox(video)?.classList.remove(CLIP_CLASS);
-}
-
-function px(value: number): string {
-  return value + 'px';
 }
 
 /**
@@ -122,46 +122,9 @@ function measureElement(video: HTMLVideoElement) {
 function applyStyleToVideo(video: HTMLVideoElement, style: AspectAdjustStyle) {
   if (!style.active) return;
 
-  video.classList.add(VIDEO_CLASS);
-  if (style.method === 'layout') {
-    video.classList.add(LAYOUT_CLASS);
-    video.style.setProperty('--ytaf-aspect-width', px(style.box.width));
-    video.style.setProperty('--ytaf-aspect-height', px(style.box.height));
-    video.style.setProperty('--ytaf-aspect-left', px(style.box.left));
-    video.style.setProperty('--ytaf-aspect-top', px(style.box.top));
-  } else {
-    video.classList.add(TRANSFORM_CLASS);
-    video.style.setProperty('--ytaf-aspect-transform', toCssTransform(style));
-  }
-
+  video.classList.add(VIDEO_CLASS, TRANSFORM_CLASS);
+  video.style.setProperty('--ytaf-aspect-transform', toCssTransform(style));
   getScreenBox(video)?.classList.add(CLIP_CLASS);
-}
-
-/**
- * Ask the TV to fill the video window without keeping the source aspect
- * ratio (NetCast "full"). LG only honours the first call per app run, and
- * the default ("original") letterboxes any non-uniform stretch away.
- */
-let fullAspectRequested = false;
-function ensureFullAspectFill() {
-  if (fullAspectRequested) return;
-  fullAspectRequested = true;
-  try {
-    const fn = (window as unknown as Record<string, unknown>)[
-      'NetCastSetDefaultAspectRatio'
-    ];
-    if (typeof fn === 'function') {
-      const result = (fn as (mode: string) => unknown)('full');
-      console.info(
-        '[aspect-ratio] NetCastSetDefaultAspectRatio(full):',
-        result
-      );
-    } else {
-      console.warn('[aspect-ratio] NetCastSetDefaultAspectRatio unavailable');
-    }
-  } catch (e) {
-    console.warn('[aspect-ratio] NetCastSetDefaultAspectRatio failed:', e);
-  }
 }
 
 /** Load a thumbnail frame into pixel data (same-origin-safe via CORS). */
@@ -246,7 +209,7 @@ function styleForVideo(
   };
 
   const isBarCase =
-    mode !== 'fit' &&
+    mode === 'zoom' &&
     classifyVideoLayout(base.videoWidth, base.videoHeight) === 'matches-screen';
   if (!isBarCase) return computeAspectAdjustStyle(base);
 
@@ -261,7 +224,7 @@ function styleForVideo(
   if (!contentAspectCache.has(videoId)) {
     requestContentAspect(videoId);
     // Until measured, leave the picture alone rather than guess.
-    return computeAspectAdjustStyle({ ...base, mode: 'fit' });
+    return computeAspectAdjustStyle({ ...base, mode: 'original' });
   }
 
   const measured = contentAspectCache.get(videoId);
@@ -299,7 +262,6 @@ function applyToVideo(video: HTMLVideoElement) {
     return;
   }
 
-  ensureFullAspectFill();
   applyStyleToVideo(video, styleForVideo(video, mode));
   appliedVideos.add(video);
 }
@@ -342,15 +304,13 @@ function observeDom() {
   observer.observe(document.body, { childList: true, subtree: true });
 }
 
+migrateSavedAspectRatioMode();
+
 configAddChangeListener('aspectRatioMode', () => {
   applyAspectRatioMode();
 });
 
 observeDom();
-if (getAspectRatioMode() !== DEFAULT_ASPECT_RATIO_MODE) {
-  // Earliest possible: LG only honours the first call of an app run.
-  ensureFullAspectFill();
-}
 applyAspectRatioMode();
 
 void getPlayerManager().then((manager) => {

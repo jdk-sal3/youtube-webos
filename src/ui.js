@@ -10,8 +10,7 @@ import {
   ASPECT_RATIO_MODE_LABELS,
   ASPECT_RATIO_MODES,
   cycleAspectRatioMode,
-  isAspectRatioMode,
-  DEFAULT_ASPECT_RATIO_MODE
+  normalizeAspectRatioMode
 } from './aspect-ratio-core';
 import './ui.css';
 import { requireElement } from './player_api/helpers';
@@ -73,13 +72,13 @@ function createConfigCheckbox(key) {
 }
 
 function currentAspectRatioLabel() {
-  const value = configRead('aspectRatioMode');
-  const mode = isAspectRatioMode(value) ? value : DEFAULT_ASPECT_RATIO_MODE;
-  return ASPECT_RATIO_MODE_LABELS[mode];
+  return ASPECT_RATIO_MODE_LABELS[
+    normalizeAspectRatioMode(configRead('aspectRatioMode'))
+  ];
 }
 
 /**
- * Focusable row that cycles a multi-value config option when activated
+ * Focusable row that toggles picture size (Original ↔ Zoom) when activated
  * with the OK / click action (same path the options panel already uses
  * for checkboxes).
  */
@@ -97,7 +96,7 @@ function createAspectRatioSelector() {
       configGetDesc('aspectRatioMode') +
         ': ' +
         currentAspectRatioLabel() +
-        '. Press OK to cycle. ' +
+        '. Press OK to toggle. ' +
         ASPECT_RATIO_MODES.map((mode) => ASPECT_RATIO_MODE_LABELS[mode]).join(
           ', '
         )
@@ -204,7 +203,7 @@ function createOptionsPanel() {
   const elmAspectHint = document.createElement('small');
   elmAspectHint.className = 'ytaf-ui-sponsor';
   elmAspectHint.textContent =
-    'Press [YELLOW] while watching to cycle picture size (Original, Fit, Stretch, Zoom, Stretch (alt))';
+    'Press [YELLOW] while watching to toggle picture size (Original, Zoom)';
   elmContainer.appendChild(elmAspectHint);
 
   const version = document.createElement('div');
@@ -273,9 +272,10 @@ const eventHandler = (evt) => {
     }
     return false;
   } else if (getKeyColor(evt.charCode) === 'yellow') {
-    // Picture-size cycle. Green already opens this panel; blue toggles
-    // audio-only. Red is left unused. Swallow the key so YouTube does
-    // not also handle it, but only cycle when the options panel is closed.
+    // Picture-size toggle (Original ↔ Zoom). Green already opens this
+    // panel; blue toggles audio-only. Red is left unused. Swallow the
+    // key so YouTube does not also handle it, but only toggle when the
+    // options panel is closed.
     evt.preventDefault();
     evt.stopPropagation();
 
@@ -283,7 +283,7 @@ const eventHandler = (evt) => {
       const next = cycleAspectRatioMode(configRead('aspectRatioMode'));
       configWrite('aspectRatioMode', next);
       showNotification(
-        `Picture size: ${ASPECT_RATIO_MODE_LABELS[isAspectRatioMode(next) ? next : DEFAULT_ASPECT_RATIO_MODE]}`,
+        `Picture size: ${ASPECT_RATIO_MODE_LABELS[next]}`,
         2000,
         'yellow'
       );
