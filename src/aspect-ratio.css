@@ -1,26 +1,25 @@
-/* Picture-size adjustments applied to the main watch-page <video> only. */
-
-.ytaf-aspect-adjust {
-  transform-origin: center center !important;
-  object-position: center center !important;
-  object-fit: var(--ytaf-aspect-object-fit, contain) !important;
-  transform: var(--ytaf-aspect-transform, none) !important;
-}
-
-.ytaf-aspect-adjust.ytaf-aspect-fill-player {
-  width: 100% !important;
-  height: 100% !important;
-}
-
 /*
- * Clip zoom/stretch overflow on the full-screen watch surface, not on a
- * possibly 4:3 <video> parent (that would hide the scaled picture).
+ * Picture-size adjustments for the main watch-page <video> only.
+ *
+ * The box is driven through layout (width/height/left/top), not transform:
+ * on webOS the video is drawn on a hardware plane that follows the layout
+ * box and ignores CSS transforms. !important beats the inline sizes YouTube
+ * keeps writing to the element.
  */
-ytlr-watch-default.ytaf-aspect-clip,
-ytlr-watch.ytaf-aspect-clip {
-  overflow: hidden !important;
+video.ytaf-aspect-adjust {
+  position: absolute !important;
+  width: var(--ytaf-aspect-width) !important;
+  height: var(--ytaf-aspect-height) !important;
+  left: var(--ytaf-aspect-left) !important;
+  top: var(--ytaf-aspect-top) !important;
+  object-fit: var(--ytaf-aspect-object-fit, contain) !important;
+  object-position: center center !important;
+  transform: none !important;
+  max-width: none !important;
+  max-height: none !important;
 }
 
-.html5-video-player.ytaf-aspect-clip-player {
+/* Clip the overflowing (Stretch/Zoom) box to the screen-sized player. */
+.ytaf-aspect-clip {
   overflow: hidden !important;
 }

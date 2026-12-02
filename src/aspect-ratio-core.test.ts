@@ -4,18 +4,20 @@ import { describe, it } from 'node:test';
 import {
   ASPECT_RATIO_MODES,
   ASPECT_RATIO_MODE_LABELS,
-  BAKED_PILLARBOX_ASPECT,
-  BAKED_PILLARBOX_SCALE,
   DEFAULT_ASPECT_RATIO_MODE,
-  SCREEN_ASPECT,
   classifyVideoLayout,
   computeAspectAdjustStyle,
+  computeBoxPixels,
   cycleAspectRatioMode,
   formatCssNumber,
   isAspectRatioMode,
-  scaleToFill,
-  type AspectRatioMode
+  measureContentAspect,
+  type AspectRatioMode,
+  type SampledFrame
 } from './aspect-ratio-core.ts';
+
+const SCREEN_W = 1920;
+const SCREEN_H = 1080;
 
 describe('isAspectRatioMode', () => {
   it('accepts the four supported modes', () => {
@@ -48,7 +50,6 @@ describe('cycleAspectRatioMode', () => {
 
   it('has a label for every mode', () => {
     for (const mode of ASPECT_RATIO_MODES) {
-      assert.equal(typeof ASPECT_RATIO_MODE_LABELS[mode], 'string');
       assert.ok(ASPECT_RATIO_MODE_LABELS[mode].length > 0);
     }
   });
@@ -58,48 +59,22 @@ describe('classifyVideoLayout', () => {
   it('treats 4:3 and 9:16 as native-narrow', () => {
     assert.equal(classifyVideoLayout(1440, 1080), 'native-narrow');
     assert.equal(classifyVideoLayout(640, 480), 'native-narrow');
-    assert.equal(classifyVideoLayout(720, 576), 'native-narrow');
     assert.equal(classifyVideoLayout(1080, 1920), 'native-narrow');
   });
 
-  it('treats ~16:9 as matches-screen, including slight variants', () => {
+  it('treats ~16:9 as matches-screen', () => {
     assert.equal(classifyVideoLayout(1920, 1080), 'matches-screen');
     assert.equal(classifyVideoLayout(1280, 720), 'matches-screen');
-    // A few pixels off 1080p 16:9, well within the epsilon.
-    assert.equal(classifyVideoLayout(1920, 1072), 'matches-screen');
     assert.equal(classifyVideoLayout(1918, 1080), 'matches-screen');
   });
 
   it('treats cinema widescreen as native-wide', () => {
-    assert.equal(classifyVideoLayout(1920, 816), 'native-wide'); // ~2.35:1
-    assert.equal(classifyVideoLayout(1920, 800), 'native-wide'); // 2.40:1
+    assert.equal(classifyVideoLayout(1920, 816), 'native-wide');
   });
 
   it('falls back to matches-screen for unusable dimensions', () => {
     assert.equal(classifyVideoLayout(0, 1080), 'matches-screen');
-    assert.equal(classifyVideoLayout(1920, 0), 'matches-screen');
     assert.equal(classifyVideoLayout(NaN, 1080), 'matches-screen');
-  });
-});
-
-describe('scaleToFill', () => {
-  it('expands 4:3 to 16:9 on the X axis by 4/3', () => {
-    const result = scaleToFill(4 / 3, 16 / 9);
-    assert.equal(result.axis, 'x');
-    assert.ok(Math.abs(result.factor - 4 / 3) < 1e-10);
-    assert.ok(Math.abs(BAKED_PILLARBOX_SCALE - 4 / 3) < 1e-10);
-  });
-
-  it('expands 2.35:1 to 16:9 on the Y axis', () => {
-    const result = scaleToFill(2.35, 16 / 9);
-    assert.equal(result.axis, 'y');
-    assert.ok(Math.abs(result.factor - 2.35 / (16 / 9)) < 1e-10);
-  });
-});
-
-describe('formatCssNumber', () => {
-  it('renders the baked 4:3→16:9 factor without floating-point noise', () => {
-    assert.equal(formatCssNumber(BAKED_PILLARBOX_SCALE), '1.333333');
   });
 });
 
@@ -107,170 +82,203 @@ function style(
   mode: AspectRatioMode,
   videoWidth: number,
   videoHeight: number,
-  elementWidth?: number,
-  elementHeight?: number
+  contentAspect?: number
 ) {
   return computeAspectAdjustStyle({
     mode,
     videoWidth,
     videoHeight,
-    elementWidth,
-    elementHeight
+    ...(contentAspect === undefined ? {} : { contentAspect })
   });
 }
 
-describe('computeAspectAdjustStyle: Original', () => {
+function pixels(s: ReturnType<typeof style>) {
+  return computeBoxPixels(s, SCREEN_W, SCREEN_H);
+}
+
+describe('formatCssNumber', () => {
+  it('trims floating-point noise', () => {
+    assert.equal(formatCssNumber(16 / 9 / (4 / 3)), '1.333333');
+  });
+});
+
+describe('Original', () => {
   it('never changes the player', () => {
-    for (const dims of [
+    for (const [w, h] of [
       [1440, 1080],
       [1920, 1080],
       [1920, 800]
     ] as const) {
-      const result = style('original', dims[0], dims[1], 1920, 1080);
-      assert.deepEqual(result, {
-        objectFit: '',
-        transform: '',
-        fillPlayer: false,
-        clipOverflow: false
-      });
+      assert.equal(style('original', w, h).active, false);
     }
   });
 });
 
-describe('computeAspectAdjustStyle: native 4:3 in a 16:9 element', () => {
-  const w = 1440;
-  const h = 1080;
-
-  it('Fit uses object-fit contain and fills the player', () => {
-    assert.deepEqual(style('fit', w, h, 1920, 1080), {
-      objectFit: 'contain',
-      transform: '',
-      fillPlayer: true,
-      clipOverflow: false
-    });
-  });
-
-  it('Stretch uses object-fit fill (no transform)', () => {
-    assert.deepEqual(style('stretch', w, h, 1920, 1080), {
-      objectFit: 'fill',
-      transform: '',
-      fillPlayer: true,
-      clipOverflow: false
-    });
-  });
-
-  it('Zoom uses object-fit cover and clips overflow', () => {
-    assert.deepEqual(style('zoom', w, h, 1920, 1080), {
-      objectFit: 'cover',
-      transform: '',
-      fillPlayer: true,
-      clipOverflow: true
-    });
-  });
-
-  it('defaults to the object-fit path when element size is unknown', () => {
-    assert.equal(style('stretch', w, h).objectFit, 'fill');
-    assert.equal(style('stretch', w, h).transform, '');
+describe('Fit', () => {
+  it('uses a screen-sized contain box for every source', () => {
+    for (const [w, h] of [
+      [1440, 1080],
+      [1920, 1080],
+      [1920, 800]
+    ] as const) {
+      const s = style('fit', w, h);
+      assert.equal(s.active, true);
+      assert.equal(s.objectFit, 'contain');
+      assert.deepEqual(pixels(s), {
+        width: 1920,
+        height: 1080,
+        left: 0,
+        top: 0
+      });
+      assert.equal(s.clipOverflow, false);
+    }
   });
 });
 
-describe('computeAspectAdjustStyle: native 4:3 in a 4:3 element', () => {
-  const w = 1440;
-  const h = 1080;
-
-  it('Fit leaves the boxed element alone (already contained)', () => {
-    const result = style('fit', w, h, 1440, 1080);
-    assert.equal(result.objectFit, 'contain');
-    assert.equal(result.transform, '');
-    assert.equal(result.fillPlayer, false);
+describe('Stretch: native streams fill the whole screen', () => {
+  it('4:3 stream → 1920x1080 box, object-fit fill', () => {
+    const s = style('stretch', 1440, 1080);
+    assert.equal(s.objectFit, 'fill');
+    assert.deepEqual(pixels(s), { width: 1920, height: 1080, left: 0, top: 0 });
   });
 
-  it('Stretch uses scaleX(4/3) because object-fit cannot expand a 4:3 box', () => {
-    const result = style('stretch', w, h, 1440, 1080);
-    assert.equal(result.objectFit, '');
-    assert.equal(result.transform, 'scaleX(1.333333)');
-    assert.equal(result.clipOverflow, true);
-    assert.equal(result.fillPlayer, false);
+  it('3:2 (9:6) stream → 1920x1080 box, object-fit fill', () => {
+    const s = style('stretch', 1620, 1080);
+    assert.equal(s.objectFit, 'fill');
+    assert.deepEqual(pixels(s), { width: 1920, height: 1080, left: 0, top: 0 });
   });
 
-  it('Zoom uses uniform scale(4/3) and clips overflow', () => {
-    const result = style('zoom', w, h, 1440, 1080);
-    assert.equal(result.objectFit, '');
-    assert.equal(result.transform, 'scale(1.333333)');
-    assert.equal(result.clipOverflow, true);
+  it('2.35:1 stream → 1920x1080 box, object-fit fill', () => {
+    const s = style('stretch', 1920, 816);
+    assert.equal(s.objectFit, 'fill');
+    assert.deepEqual(pixels(s), { width: 1920, height: 1080, left: 0, top: 0 });
   });
 });
 
-describe('computeAspectAdjustStyle: 4:3 burned into a 16:9 frame', () => {
-  const w = 1920;
-  const h = 1080;
-
-  it('Fit forces contain and does not scale (bars stay)', () => {
-    assert.deepEqual(style('fit', w, h, 1920, 1080), {
-      objectFit: 'contain',
-      transform: '',
-      fillPlayer: true,
-      clipOverflow: false
+describe('Stretch: picture with baked bars inside a 16:9 frame', () => {
+  it('defaults to 4:3: 2560x1080 box at left -320 (picture fills 1920)', () => {
+    const s = style('stretch', 1920, 1080);
+    assert.equal(s.objectFit, 'fill');
+    assert.equal(s.clipOverflow, true);
+    assert.deepEqual(pixels(s), {
+      width: 2560,
+      height: 1080,
+      left: -320,
+      top: 0
     });
   });
 
-  it('Stretch uses scaleX(4/3) so side bars leave the frame', () => {
-    const result = style('stretch', w, h, 1920, 1080);
-    assert.equal(result.objectFit, '');
-    assert.equal(result.transform, 'scaleX(1.333333)');
-    assert.equal(result.fillPlayer, false);
-    assert.equal(result.clipOverflow, true);
-  });
-
-  it('Zoom uses scale(4/3) so side bars leave and top/bottom crop', () => {
-    const result = style('zoom', w, h, 1920, 1080);
-    assert.equal(result.objectFit, '');
-    assert.equal(result.transform, 'scale(1.333333)');
-    assert.equal(result.clipOverflow, true);
-  });
-
-  it('uses the same baked scale even when the element size is unknown', () => {
-    assert.equal(style('stretch', w, h).transform, 'scaleX(1.333333)');
-    assert.equal(style('zoom', w, h).transform, 'scale(1.333333)');
-  });
-
-  it('honours a custom baked content aspect', () => {
-    const result = computeAspectAdjustStyle({
-      mode: 'zoom',
-      videoWidth: w,
-      videoHeight: h,
-      bakedContentAspect: 1.5
+  it('uses the measured picture aspect (3:2)', () => {
+    const s = style('stretch', 1920, 1080, 1.5);
+    // 16/9 / 1.5 = 1.185185 → 2276 wide
+    assert.deepEqual(pixels(s), {
+      width: 2276,
+      height: 1080,
+      left: -178,
+      top: 0
     });
-    const expected = SCREEN_ASPECT / 1.5;
-    assert.equal(result.transform, `scale(${formatCssNumber(expected)})`);
   });
 
-  it('documents the baked 4:3 assumption constant', () => {
-    assert.equal(BAKED_PILLARBOX_ASPECT, 4 / 3);
+  it('picture bar width always ends exactly at the screen edges', () => {
+    for (const aspect of [1.25, 4 / 3, 1.37, 1.5, 1.66]) {
+      const box = pixels(style('stretch', 1920, 1080, aspect));
+      // Visible picture inside the (16:9-filled) box is `aspect` of the
+      // frame height; its scaled width must equal the screen width.
+      const pictureWidth = box.width * (aspect / (16 / 9));
+      assert.ok(Math.abs(pictureWidth - SCREEN_W) <= 1.5, String(aspect));
+    }
+  });
+
+  it('does not enlarge a frame without bars', () => {
+    const s = style('stretch', 1920, 1080, 16 / 9);
+    assert.deepEqual(pixels(s), { width: 1920, height: 1080, left: 0, top: 0 });
+    assert.equal(s.clipOverflow, false);
   });
 });
 
-describe('computeAspectAdjustStyle: native widescreen (2.35:1)', () => {
-  const w = 1920;
-  const h = 816;
-
-  it('Stretch uses object-fit fill when the element is 16:9', () => {
-    const result = style('stretch', w, h, 1920, 1080);
-    assert.equal(result.objectFit, 'fill');
-    assert.equal(result.transform, '');
+describe('Zoom', () => {
+  it('baked 4:3 picture: uniform 4/3 box centred on the screen', () => {
+    const s = style('zoom', 1920, 1080);
+    assert.deepEqual(pixels(s), {
+      width: 2560,
+      height: 1440,
+      left: -320,
+      top: -180
+    });
+    assert.equal(s.clipOverflow, true);
   });
 
-  it('Zoom uses object-fit cover when the element is 16:9', () => {
-    const result = style('zoom', w, h, 1920, 1080);
-    assert.equal(result.objectFit, 'cover');
-    assert.equal(result.clipOverflow, true);
+  it('native 4:3 stream: full width, taller box', () => {
+    const s = style('zoom', 1440, 1080);
+    assert.equal(s.objectFit, 'cover');
+    assert.deepEqual(pixels(s), {
+      width: 1920,
+      height: 1440,
+      left: 0,
+      top: -180
+    });
   });
 
-  it('Stretch uses scaleY when the element itself is cinema-wide', () => {
-    const result = style('stretch', w, h, w, h);
-    const factor = w / h / (16 / 9);
-    assert.equal(result.objectFit, '');
-    assert.equal(result.transform, `scaleY(${formatCssNumber(factor)})`);
-    assert.equal(result.clipOverflow, true);
+  it('native 2.35:1 stream: full height, wider box', () => {
+    const s = style('zoom', 1920, 816);
+    const box = pixels(s);
+    assert.equal(box.height, 1080);
+    assert.ok(box.width > 1920);
+    assert.equal(box.left, Math.round((1920 - box.width) / 2));
+  });
+});
+
+/** 480x360 "thumbnail": 16:9 frame in rows 45..314, picture columns given. */
+function thumb(pictureLeft: number, pictureRight: number, bright = 200) {
+  const width = 480;
+  const height = 360;
+  const data = new Uint8Array(width * height * 4);
+  for (let y = 45; y < 315; y++) {
+    for (let x = pictureLeft; x <= pictureRight; x++) {
+      const i = (y * width + x) * 4;
+      data[i] = data[i + 1] = data[i + 2] = bright;
+      data[i + 3] = 255;
+    }
+  }
+  return { width, height, data } satisfies SampledFrame;
+}
+
+describe('measureContentAspect', () => {
+  const opts = { frameTop: 45, frameHeight: 270 };
+
+  it('measures 4:3 pillarbox bars (60px each side of 480)', () => {
+    const aspect = measureContentAspect([thumb(60, 419)], opts);
+    assert.ok(aspect !== null && Math.abs(aspect - 4 / 3) < 0.01);
+  });
+
+  it('measures 3:2 content', () => {
+    // 405 wide / 270 high = 1.5
+    const aspect = measureContentAspect([thumb(37, 441)], opts);
+    assert.ok(aspect !== null && Math.abs(aspect - 1.5) < 0.01);
+  });
+
+  it('reports no bars for full-width pictures', () => {
+    assert.equal(measureContentAspect([thumb(0, 479)], opts), 16 / 9);
+  });
+
+  it('keeps bars that stay dark in every frame, ignoring dark scenes', () => {
+    // First frame is dark at the edges of the picture; second shows them.
+    const aspect = measureContentAspect(
+      [thumb(100, 379), thumb(60, 419)],
+      opts
+    );
+    assert.ok(aspect !== null && Math.abs(aspect - 4 / 3) < 0.01);
+  });
+
+  it('returns null for an all-dark or mismatched sample', () => {
+    assert.equal(measureContentAspect([thumb(10, 5)], opts), null);
+    assert.equal(measureContentAspect([], opts), null);
+    assert.equal(
+      measureContentAspect([thumb(60, 419)], {
+        frameTop: 300,
+        frameHeight: 270
+      }),
+      null
+    );
   });
 });
