@@ -83,6 +83,13 @@ const configOptions = new Map([
       default: true,
       desc: 'Add English (auto-translated) captions when missing'
     }
+  ],
+  [
+    'aspectRatioMode',
+    {
+      default: 'original',
+      desc: 'Picture size'
+    }
   ]
 ]);
 

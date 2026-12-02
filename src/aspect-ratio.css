@@ -1,0 +1,26 @@
+/* Picture-size adjustments applied to the main watch-page <video> only. */
+
+.ytaf-aspect-adjust {
+  transform-origin: center center !important;
+  object-position: center center !important;
+  object-fit: var(--ytaf-aspect-object-fit, contain) !important;
+  transform: var(--ytaf-aspect-transform, none) !important;
+}
+
+.ytaf-aspect-adjust.ytaf-aspect-fill-player {
+  width: 100% !important;
+  height: 100% !important;
+}
+
+/*
+ * Clip zoom/stretch overflow on the full-screen watch surface, not on a
+ * possibly 4:3 <video> parent (that would hide the scaled picture).
+ */
+ytlr-watch-default.ytaf-aspect-clip,
+ytlr-watch.ytaf-aspect-clip {
+  overflow: hidden !important;
+}
+
+.html5-video-player.ytaf-aspect-clip-player {
+  overflow: hidden !important;
+}

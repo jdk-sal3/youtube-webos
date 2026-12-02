@@ -6,6 +6,13 @@ import {
   configWrite,
   configGetDesc
 } from './config.js';
+import {
+  ASPECT_RATIO_MODE_LABELS,
+  ASPECT_RATIO_MODES,
+  cycleAspectRatioMode,
+  isAspectRatioMode,
+  DEFAULT_ASPECT_RATIO_MODE
+} from './aspect-ratio-core';
 import './ui.css';
 import { requireElement } from './player_api/helpers';
 
@@ -63,6 +70,48 @@ function createConfigCheckbox(key) {
   elmLabel.appendChild(document.createTextNode('\u00A0' + configGetDesc(key)));
 
   return elmLabel;
+}
+
+function currentAspectRatioLabel() {
+  const value = configRead('aspectRatioMode');
+  const mode = isAspectRatioMode(value) ? value : DEFAULT_ASPECT_RATIO_MODE;
+  return ASPECT_RATIO_MODE_LABELS[mode];
+}
+
+/**
+ * Focusable row that cycles a multi-value config option when activated
+ * with the OK / click action (same path the options panel already uses
+ * for checkboxes).
+ */
+function createAspectRatioSelector() {
+  const elmRow = document.createElement('div');
+  elmRow.className = 'ytaf-ui-select';
+  elmRow.setAttribute('tabindex', '0');
+  elmRow.setAttribute('role', 'button');
+
+  const update = () => {
+    elmRow.textContent =
+      configGetDesc('aspectRatioMode') + ':\u00A0' + currentAspectRatioLabel();
+    elmRow.setAttribute(
+      'aria-label',
+      configGetDesc('aspectRatioMode') +
+        ': ' +
+        currentAspectRatioLabel() +
+        '. Press OK to cycle. ' +
+        ASPECT_RATIO_MODES.map((mode) => ASPECT_RATIO_MODE_LABELS[mode]).join(
+          ', '
+        )
+    );
+  };
+
+  elmRow.addEventListener('click', () => {
+    const current = configRead('aspectRatioMode');
+    configWrite('aspectRatioMode', cycleAspectRatioMode(current));
+  });
+
+  configAddChangeListener('aspectRatioMode', update);
+  update();
+  return elmRow;
 }
 
 function createOptionsPanel() {
@@ -129,6 +178,7 @@ function createOptionsPanel() {
   elmContainer.appendChild(createConfigCheckbox('removeShorts'));
   elmContainer.appendChild(createConfigCheckbox('forceHighResVideo'));
   elmContainer.appendChild(createConfigCheckbox('removeEndscreen'));
+  elmContainer.appendChild(createAspectRatioSelector());
   elmContainer.appendChild(createConfigCheckbox('autoAccountSelect'));
   elmContainer.appendChild(createConfigCheckbox('forceEnglishSubtitles'));
   elmContainer.appendChild(createConfigCheckbox('enableSponsorBlock'));
@@ -150,6 +200,12 @@ function createOptionsPanel() {
   elmSponsorLink.textContent =
     'Sponsor segments skipping - https://sponsor.ajay.app';
   elmContainer.appendChild(elmSponsorLink);
+
+  const elmAspectHint = document.createElement('small');
+  elmAspectHint.className = 'ytaf-ui-sponsor';
+  elmAspectHint.textContent =
+    'Press [YELLOW] while watching to cycle picture size (Original, Fit, Stretch, Zoom)';
+  elmContainer.appendChild(elmAspectHint);
 
   const version = document.createElement('div');
   version.className = 'ytaf-ui-version';
@@ -214,6 +270,23 @@ const eventHandler = (evt) => {
     if (evt.type === 'keydown') {
       // Toggle Audio-Only mode.
       initAudioOnlyToggle();
+    }
+    return false;
+  } else if (getKeyColor(evt.charCode) === 'yellow') {
+    // Picture-size cycle. Green already opens this panel; blue toggles
+    // audio-only. Red is left unused. Swallow the key so YouTube does
+    // not also handle it, but only cycle when the options panel is closed.
+    evt.preventDefault();
+    evt.stopPropagation();
+
+    if (evt.type === 'keydown' && !optionsPanelVisible) {
+      const next = cycleAspectRatioMode(configRead('aspectRatioMode'));
+      configWrite('aspectRatioMode', next);
+      showNotification(
+        `Picture size: ${ASPECT_RATIO_MODE_LABELS[isAspectRatioMode(next) ? next : DEFAULT_ASPECT_RATIO_MODE]}`,
+        2000,
+        'yellow'
+      );
     }
     return false;
   }

@@ -31,3 +31,4 @@ import './hooks';
 import './subtitles-timedtext';
 import './block-webos-cast';
 import './auto-account-select';
+import './aspect-ratio';
